@@ -1,65 +1,41 @@
-use std::{
-    collections::VecDeque,
-    ops::{Deref, DerefMut},
-    sync::Arc,
-};
-
-use arc_swap::ArcSwap;
+use std::{collections::VecDeque, ops::Deref, sync::Arc};
 
 use crate::SharedState;
 
-pub struct BasicSwmrBuffer;
+use arc_swap::ArcSwap;
 
-impl BasicSwmrBuffer {
-    pub fn create<T>(num_buffers: usize) -> (BasicSwmrBufferWriter<T>, BasicSwmrBufferReader<T>)
-    where
-        T: SharedState + Default,
-    {
-        Self::create_with_initial(T::default(), num_buffers)
-    }
+pub fn create<T>(num_buffers: usize) -> (BasicSwmrBufferWriter<T>, BasicSwmrBufferReader<T>)
+where
+    T: SharedState + Default,
+{
+    create_with_initial(T::default(), num_buffers)
+}
 
-    pub fn create_with_initial<T>(
-        initial: T,
-        num_buffers: usize,
-    ) -> (BasicSwmrBufferWriter<T>, BasicSwmrBufferReader<T>)
-    where
-        T: SharedState,
-    {
-        let buffers = (0..num_buffers.max(1))
-            .map(|_i| Arc::new(initial.deep_clone()))
-            .collect::<VecDeque<_>>();
-        let shared = Arc::new(ArcSwap::new(Arc::new(initial.deep_clone())));
+pub fn create_with_initial<T>(
+    initial: T,
+    num_buffers: usize,
+) -> (BasicSwmrBufferWriter<T>, BasicSwmrBufferReader<T>)
+where
+    T: SharedState,
+{
+    let buffers = (0..num_buffers.max(1))
+        .map(|_i| Arc::new(initial.deep_clone()))
+        .collect::<VecDeque<_>>();
+    let shared = Arc::new(ArcSwap::new(Arc::new(initial.deep_clone())));
 
-        let writer = BasicSwmrBufferWriter {
-            authoritative: initial,
-            shared: shared.clone(),
-            buffers,
-        };
-        let reader = BasicSwmrBufferReader { shared };
-        (writer, reader)
-    }
+    let writer = BasicSwmrBufferWriter {
+        authoritative: initial,
+        shared: shared.clone(),
+        buffers,
+    };
+    let reader = BasicSwmrBufferReader { shared };
+    (writer, reader)
 }
 
 pub struct BasicSwmrBufferWriter<T> {
     authoritative: T,
     shared: Arc<arc_swap::ArcSwap<T>>,
     buffers: VecDeque<Arc<T>>,
-}
-
-impl<T> Deref for BasicSwmrBufferWriter<T> {
-    type Target = T;
-
-    #[inline(always)]
-    fn deref(&self) -> &Self::Target {
-        &self.authoritative
-    }
-}
-
-impl<T> DerefMut for BasicSwmrBufferWriter<T> {
-    #[inline(always)]
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.authoritative
-    }
 }
 
 impl<T> BasicSwmrBufferWriter<T>
@@ -72,6 +48,15 @@ where
         }
     }
 
+    pub fn read(&self) -> &T {
+        &self.authoritative
+    }
+
+    pub fn write(&mut self) -> &mut T {
+        &mut self.authoritative
+    }
+
+    #[must_use]
     pub fn try_publish(&mut self) -> bool {
         let buffer = match self.try_sync_buffer() {
             Some(buffer) => buffer,
@@ -113,7 +98,7 @@ pub struct BasicSwmrBufferReader<T> {
 }
 
 impl<T> BasicSwmrBufferReader<T> {
-    pub fn get_read_guard(&self) -> ReadGuard<T> {
+    pub fn read_guard(&self) -> ReadGuard<T> {
         ReadGuard(self.shared.load())
     }
 }
@@ -133,23 +118,23 @@ mod tests {
 
     #[test]
     fn test_shared_state() {
-        let (mut writer, reader) = BasicSwmrBuffer::create::<usize>(1);
+        let (mut writer, reader) = create::<usize>(1);
 
         {
-            let _guard = reader.get_read_guard();
+            let _guard = reader.read_guard();
             let value = *_guard;
             assert_eq!(value, 0);
         }
 
         for i in 0..100 {
             {
-                let inner = &mut *writer;
+                let inner = writer.write();
                 *inner = i * 10 + 1;
                 assert!(writer.try_publish());
             }
 
             {
-                let _guard = reader.get_read_guard();
+                let _guard = reader.read_guard();
                 let value = *_guard;
                 assert_eq!(value, i * 10 + 1);
             }
@@ -158,28 +143,28 @@ mod tests {
 
     #[test]
     fn test_shared_state_publish_error() {
-        let (mut writer, reader) = BasicSwmrBuffer::create::<usize>(1);
+        let (mut writer, reader) = create::<usize>(1);
 
-        let _guard1 = reader.get_read_guard();
+        let _guard1 = reader.read_guard();
         {
             let value1 = *_guard1;
             assert_eq!(value1, 0);
         }
 
         {
-            let inner = &mut *writer;
+            let inner = writer.write();
             *inner = 10;
             assert!(writer.try_publish());
         }
 
-        let _guard2 = reader.get_read_guard();
+        let _guard2 = reader.read_guard();
         {
             let value2 = *_guard2;
             assert_eq!(value2, 10);
         }
 
         {
-            let inner = &mut *writer;
+            let inner = writer.write();
             *inner = 20;
             assert!(!writer.try_publish());
         }
