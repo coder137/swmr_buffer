@@ -8,20 +8,17 @@ pub trait SharedState {
     fn deep_clone(&self) -> Self;
 
     /// Syncs `self` with `other`, ideally reusing allocated heap capacity.
-    fn sync_with(&mut self, other: &Self);
+    fn sync_from(&mut self, source: &Self);
 }
 
-pub fn create<T>(num_buffers: usize) -> (BasicSwmrBufferWriter<T>, BasicSwmrBufferReader<T>)
+pub fn create<T>(num_buffers: usize) -> (Writer<T>, Reader<T>)
 where
     T: SharedState + Default,
 {
     create_with_initial(T::default(), num_buffers)
 }
 
-pub fn create_with_initial<T>(
-    initial: T,
-    num_buffers: usize,
-) -> (BasicSwmrBufferWriter<T>, BasicSwmrBufferReader<T>)
+pub fn create_with_initial<T>(initial: T, num_buffers: usize) -> (Writer<T>, Reader<T>)
 where
     T: SharedState,
 {
@@ -30,27 +27,24 @@ where
         .collect::<VecDeque<_>>();
     let shared = Arc::new(ArcSwap::new(Arc::new(initial.deep_clone())));
 
-    let writer = BasicSwmrBufferWriter {
+    let writer = Writer {
         authoritative: initial,
         shared: shared.clone(),
         buffers,
     };
-    let reader = BasicSwmrBufferReader { shared };
+    let reader = Reader { shared };
     (writer, reader)
 }
 
-pub struct BasicSwmrBufferWriter<T> {
+pub struct Writer<T> {
     authoritative: T,
     shared: Arc<arc_swap::ArcSwap<T>>,
     buffers: VecDeque<Arc<T>>,
 }
 
-impl<T> BasicSwmrBufferWriter<T>
-where
-    T: SharedState,
-{
-    pub fn create_reader(&self) -> BasicSwmrBufferReader<T> {
-        BasicSwmrBufferReader {
+impl<T> Writer<T> {
+    pub fn subscribe(&self) -> Reader<T> {
+        Reader {
             shared: self.shared.clone(),
         }
     }
@@ -62,7 +56,12 @@ where
     pub fn write(&mut self) -> &mut T {
         &mut self.authoritative
     }
+}
 
+impl<T> Writer<T>
+where
+    T: SharedState,
+{
     #[must_use]
     pub fn try_publish(&mut self) -> bool {
         let buffer = match self.try_sync_buffer() {
@@ -79,8 +78,8 @@ where
 
     fn try_sync_buffer(&mut self) -> Option<Arc<T>> {
         for i in 0..self.buffers.len() {
-            if let Some(m) = Arc::get_mut(&mut self.buffers[i]) {
-                m.sync_with(&self.authoritative);
+            if let Some(buf) = Arc::get_mut(&mut self.buffers[i]) {
+                buf.sync_from(&self.authoritative);
                 return self.buffers.remove(i);
             }
         }
@@ -100,11 +99,11 @@ impl<T> Deref for ReadGuard<T> {
 }
 
 #[derive(Clone)]
-pub struct BasicSwmrBufferReader<T> {
+pub struct Reader<T> {
     shared: Arc<arc_swap::ArcSwap<T>>,
 }
 
-impl<T> BasicSwmrBufferReader<T> {
+impl<T> Reader<T> {
     pub fn read_guard(&self) -> ReadGuard<T> {
         ReadGuard(self.shared.load())
     }
@@ -118,8 +117,8 @@ mod tests {
             *self
         }
 
-        fn sync_with(&mut self, other: &Self) {
-            *self = *other;
+        fn sync_from(&mut self, source: &Self) {
+            *self = *source;
         }
     }
 
