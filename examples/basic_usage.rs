@@ -1,0 +1,39 @@
+use std::fmt::Write;
+
+use swmr_buffer::basic::SharedState;
+
+struct Data {
+    owned: String,
+}
+
+impl SharedState for Data {
+    fn deep_clone(&self) -> Self {
+        Data {
+            owned: self.owned.clone(),
+        }
+    }
+
+    fn sync_from(&mut self, source: &Self) {
+        self.owned.clear();
+        write!(&mut self.owned, "{}", source.owned).unwrap();
+    }
+}
+
+fn main() {
+    let (mut writer, reader) = swmr_buffer::basic::create_with_initial::<Data>(
+        Data {
+            owned: "Hello".into(),
+        },
+        1,
+    );
+    assert_eq!(reader.read_guard().owned, "Hello");
+
+    // Update without publish
+    writer.write().owned.clear();
+    write!(&mut writer.write().owned, "World").unwrap();
+    assert_eq!(reader.read_guard().owned, "Hello");
+
+    // Publish
+    assert!(writer.try_publish());
+    assert_eq!(reader.read_guard().owned, "World");
+}
