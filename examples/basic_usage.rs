@@ -7,15 +7,15 @@ struct Data {
 }
 
 impl SharedState for Data {
+    fn sync_from(&mut self, source: &Self) {
+        self.owned.clear();
+        write!(&mut self.owned, "{}", source.owned).unwrap();
+    }
+
     fn deep_clone(&self) -> Self {
         Data {
             owned: self.owned.clone(),
         }
-    }
-
-    fn sync_from(&mut self, source: &Self) {
-        self.owned.clear();
-        write!(&mut self.owned, "{}", source.owned).unwrap();
     }
 }
 
