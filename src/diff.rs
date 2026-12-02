@@ -1,6 +1,4 @@
-use std::{collections::VecDeque, fmt::Debug, ops::Deref, sync::Arc};
-
-use arc_swap::ArcSwap;
+use std::{collections::VecDeque, ops::Deref, sync::Arc};
 
 pub trait SharedState<Op> {
     /// Process an operation on state
@@ -29,31 +27,14 @@ pub fn create_with_initial<T, Op>(initial: T, num_buffers: usize) -> (Writer<T, 
 where
     T: SharedState<Op>,
 {
-    let authoritative = EpochData {
-        data: initial,
-        epoch: 0,
-    };
-    let buffers = (0..num_buffers.max(1))
-        .map(|_i| {
-            Arc::new(EpochData {
-                data: authoritative.data.deep_clone(),
-                epoch: authoritative.epoch,
-            })
-        })
-        .collect::<VecDeque<_>>();
-    let shared = Arc::new(ArcSwap::new(Arc::new(EpochData {
-        data: authoritative.data.deep_clone(),
-        epoch: authoritative.epoch,
-    })));
-
-    let writer = Writer {
-        authoritative,
-        operations: VecDeque::default(),
-        operation_base_epoch: 0,
-        shared: shared.clone(),
-        buffers,
-    };
-    let reader = Reader { shared };
+    let writer = Writer::new(
+        EpochData {
+            data: initial,
+            epoch: 0,
+        },
+        num_buffers,
+    );
+    let reader = writer.subscribe();
     (writer, reader)
 }
 
@@ -62,18 +43,6 @@ type EpochType = usize;
 struct EpochData<T> {
     pub data: T,
     pub epoch: EpochType,
-}
-
-impl<T> Debug for EpochData<T>
-where
-    T: Debug,
-{
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("EpochData")
-            .field("data", &self.data)
-            .field("epoch", &self.epoch)
-            .finish()
-    }
 }
 
 pub struct Writer<T, Op> {
@@ -88,6 +57,30 @@ impl<T, Op> Writer<T, Op>
 where
     T: SharedState<Op>,
 {
+    fn new(authoritative: EpochData<T>, num_buffers: usize) -> Self {
+        let buffers = (0..num_buffers.max(1))
+            .map(|_i| {
+                Arc::new(EpochData {
+                    data: authoritative.data.deep_clone(),
+                    epoch: authoritative.epoch,
+                })
+            })
+            .collect::<VecDeque<_>>();
+        let shared = Arc::new(EpochData {
+            data: authoritative.data.deep_clone(),
+            epoch: authoritative.epoch,
+        });
+        let shared = Arc::new(arc_swap::ArcSwap::new(shared));
+        let operation_base_epoch = authoritative.epoch;
+        Self {
+            authoritative,
+            operations: VecDeque::default(),
+            operation_base_epoch,
+            shared,
+            buffers,
+        }
+    }
+
     pub fn subscribe(&self) -> Reader<T> {
         Reader {
             shared: self.shared.clone(),
@@ -127,27 +120,29 @@ where
     }
 
     fn clean_operations(&mut self) {
-        let min_epoch = self
+        let min_offset = self
             .buffers
             .iter()
-            .map(|buffer| buffer.epoch)
+            .map(|buffer| buffer.epoch.wrapping_sub(self.operation_base_epoch))
             .min()
             .expect("Atleast one spare buffer must be present");
 
-        if self.operation_base_epoch < min_epoch {
-            let remove_amount = min_epoch - self.operation_base_epoch;
-            let _ignore = self.operations.drain(0..remove_amount);
-            self.operation_base_epoch = min_epoch;
-        }
+        self.operations.drain(..min_offset);
+        self.operation_base_epoch = self.operation_base_epoch.wrapping_add(min_offset);
     }
 
     fn try_sync_buffer(&mut self) -> Option<Arc<EpochData<T>>> {
         for i in 0..self.buffers.len() {
             if let Some(buffer_data) = Arc::get_mut(&mut self.buffers[i]) {
-                for e in buffer_data.epoch..self.authoritative.epoch {
-                    let operation_index = e - self.operation_base_epoch;
+                // Handles both situations where
+                // default: self.authoritative.epoch > buffer_data.epoch
+                // wrapped: self.authoritative.epoch < buffer_data.epoch
+                let mut current_epoch = buffer_data.epoch;
+                while current_epoch != self.authoritative.epoch {
+                    let operation_index = current_epoch.wrapping_sub(self.operation_base_epoch);
                     let op = &self.operations[operation_index];
                     let _ignore = buffer_data.data.process(op);
+                    current_epoch = current_epoch.wrapping_add(1);
                 }
 
                 buffer_data.epoch = self.authoritative.epoch;
@@ -184,11 +179,39 @@ impl<T> Reader<T> {
 mod tests {
     use super::*;
 
+    impl<T> std::fmt::Debug for EpochData<T>
+    where
+        T: std::fmt::Debug,
+    {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("EpochData")
+                .field("data", &self.data)
+                .field("epoch", &self.epoch)
+                .finish()
+        }
+    }
+
+    impl<T, Op> std::fmt::Debug for Writer<T, Op>
+    where
+        T: std::fmt::Debug,
+        Op: std::fmt::Debug,
+    {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("Writer")
+                .field("authoritative", &self.authoritative)
+                .field("operations", &self.operations)
+                .field("operation_base_epoch", &self.operation_base_epoch)
+                .field("shared", &self.shared)
+                .field("buffers", &self.buffers)
+                .finish()
+        }
+    }
+
     #[derive(Debug)]
     enum Operation {
         Add { num: usize },
         Sub { num: usize },
-        Ignore,
+        Simulate { ret: bool },
     }
 
     impl SharedState<Operation> for isize {
@@ -202,7 +225,7 @@ mod tests {
                     *self -= *num as isize;
                     true
                 }
-                Operation::Ignore => false,
+                Operation::Simulate { ret } => *ret,
             }
         }
 
@@ -262,11 +285,7 @@ mod tests {
         {
             assert_eq!(*reader.read_guard(), 124);
         }
-        // Forward the next stale state from epoch 0 to epoch 1
-        // Now both states are at epoch 1
         assert!(writer.try_publish());
-
-        // Unnecessary try_publish since both states are at epoch 1, but returns true
         assert!(writer.try_publish());
     }
 
@@ -301,7 +320,55 @@ mod tests {
     fn test_no_write() {
         let (mut writer, _reader) = create_with_initial::<isize, Operation>(123, 1);
 
-        assert!(!writer.write(Operation::Ignore));
+        assert!(!writer.write(Operation::Simulate { ret: false }));
         assert!(writer.try_publish());
+    }
+
+    #[test]
+    fn test_write_epoch_overflow() {
+        let mut writer = Writer::new(
+            EpochData {
+                data: 123,
+                epoch: usize::MAX - 2,
+            },
+            2,
+        );
+        let reader = writer.subscribe();
+        assert!(writer.try_publish());
+        println!("Writer: {:#?}", writer);
+
+        //
+        assert!(writer.write(Operation::Add { num: 4 }));
+        assert!(writer.try_publish());
+        println!("Writer: {:#?}", writer);
+        assert_eq!(*reader.read_guard(), 127);
+
+        //
+        assert!(writer.write(Operation::Add { num: 3 }));
+        assert!(writer.try_publish());
+        println!("Writer: {:#?}", writer);
+        assert_eq!(*reader.read_guard(), 130);
+
+        //
+        assert!(writer.write(Operation::Add { num: 2 }));
+        assert!(writer.write(Operation::Add { num: 1 }));
+        assert!(writer.try_publish());
+        println!("Writer: {:#?}", writer);
+        assert_eq!(*writer.read(), 133);
+        assert_eq!(*reader.read_guard(), 133);
+
+        //
+        assert!(writer.write(Operation::Add { num: 1 }));
+        assert!(writer.try_publish());
+        println!("Writer: {:#?}", writer);
+        assert_eq!(*writer.read(), 134);
+        assert_eq!(*reader.read_guard(), 134);
+
+        //
+        assert!(writer.write(Operation::Simulate { ret: true }));
+        assert!(writer.try_publish());
+        println!("Writer: {:#?}", writer);
+        assert_eq!(*writer.read(), 134);
+        assert_eq!(*reader.read_guard(), 134);
     }
 }
