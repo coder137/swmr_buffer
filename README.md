@@ -117,3 +117,10 @@ fn main() {
     assert_eq!(reader.read_guard().owned, "World");
 }
 ```
+
+# Roadmap
+
+- [ ]  `add_buffer` API
+  - Allows users to add a new buffer when `try_publish` fails (all reader's are busy)
+- [ ] `evict_buffer` / `remove_buffer` API
+  - Allows users to sync and remove an existing buffer for tasks that take a long time to finish reading
