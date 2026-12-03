@@ -23,17 +23,8 @@ pub fn create_with_initial<T>(initial: T, num_buffers: usize) -> (Writer<T>, Rea
 where
     T: SharedState,
 {
-    let buffers = (0..num_buffers.max(1))
-        .map(|_i| Arc::new(initial.deep_clone()))
-        .collect::<VecDeque<_>>();
-    let shared = Arc::new(ArcSwap::new(Arc::new(initial.deep_clone())));
-
-    let writer = Writer {
-        authoritative: initial,
-        shared: shared.clone(),
-        buffers,
-    };
-    let reader = Reader { shared };
+    let writer = Writer::new(initial, num_buffers);
+    let reader = writer.subscribe();
     (writer, reader)
 }
 
@@ -63,6 +54,19 @@ impl<T> Writer<T>
 where
     T: SharedState,
 {
+    fn new(authoritative: T, num_buffers: usize) -> Self {
+        let buffers = (0..num_buffers.max(1))
+            .map(|_i| Arc::new(authoritative.deep_clone()))
+            .collect::<VecDeque<_>>();
+        let shared = Arc::new(authoritative.deep_clone());
+        let shared = Arc::new(ArcSwap::new(shared));
+        Self {
+            authoritative,
+            shared,
+            buffers,
+        }
+    }
+
     #[must_use]
     pub fn try_publish(&mut self) -> bool {
         let buffer = match self.try_sync_buffer() {
