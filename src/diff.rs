@@ -53,6 +53,30 @@ pub struct Writer<T, Op> {
     buffers: VecDeque<Arc<EpochData<T>>>,
 }
 
+impl<T, Op> Writer<T, Op> {
+    pub fn subscribe(&self) -> Reader<T> {
+        Reader {
+            shared: self.shared.clone(),
+        }
+    }
+
+    pub fn read(&self) -> &T {
+        &self.authoritative.data
+    }
+
+    fn clean_operations(&mut self) {
+        let min_offset = self
+            .buffers
+            .iter()
+            .map(|buffer| buffer.epoch.wrapping_sub(self.operation_base_epoch))
+            .min()
+            .expect("Atleast one spare buffer must be present");
+
+        self.operations.drain(..min_offset);
+        self.operation_base_epoch = self.operation_base_epoch.wrapping_add(min_offset);
+    }
+}
+
 impl<T, Op> Writer<T, Op>
 where
     T: SharedState<Op>,
@@ -81,16 +105,6 @@ where
         }
     }
 
-    pub fn subscribe(&self) -> Reader<T> {
-        Reader {
-            shared: self.shared.clone(),
-        }
-    }
-
-    pub fn read(&self) -> &T {
-        &self.authoritative.data
-    }
-
     pub fn write(&mut self, operation: Op) -> bool {
         let processed = self.authoritative.data.process(&operation);
         if processed {
@@ -117,18 +131,6 @@ where
         self.buffers.push_back(previous_buffer);
         self.clean_operations();
         true
-    }
-
-    fn clean_operations(&mut self) {
-        let min_offset = self
-            .buffers
-            .iter()
-            .map(|buffer| buffer.epoch.wrapping_sub(self.operation_base_epoch))
-            .min()
-            .expect("Atleast one spare buffer must be present");
-
-        self.operations.drain(..min_offset);
-        self.operation_base_epoch = self.operation_base_epoch.wrapping_add(min_offset);
     }
 
     fn try_sync_buffer(&mut self) -> Option<Arc<EpochData<T>>> {
@@ -236,12 +238,12 @@ mod tests {
 
     #[test]
     fn test_shared_state() {
-        let (mut writer, reader) = create_with_initial::<isize, Operation>(123, 1);
+        let (mut writer, reader) = create::<isize, Operation>(1);
 
         {
             let _guard = reader.read_guard();
             let value = *_guard;
-            assert_eq!(value, 123);
+            assert_eq!(value, 0);
         }
 
         for i in 0..100 {
@@ -264,7 +266,7 @@ mod tests {
             {
                 let _guard = reader.read_guard();
                 let value = *_guard;
-                assert_eq!(value, 123 + i + 1);
+                assert_eq!(value, i + 1);
             }
         }
     }
