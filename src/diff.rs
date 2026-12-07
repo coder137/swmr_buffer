@@ -126,7 +126,6 @@ where
         processed
     }
 
-    #[must_use]
     pub fn try_publish(&mut self) -> Result<(), WriterTryPublishError> {
         if self.shared_state.load().epoch == self.authoritative_state.epoch {
             return Ok(());
@@ -152,13 +151,12 @@ where
                     let op = &self.operations[operation_index];
                     let processed = spare_state.state.process(op);
                     if !processed {
-                        spare_state.epoch = current_epoch - 1;
                         return Err(WriterTryPublishError::FailedSync);
+                    } else {
+                        spare_state.epoch = current_epoch;
                     }
                     current_epoch = current_epoch.wrapping_add(1);
                 }
-
-                spare_state.epoch = self.authoritative_state.epoch;
                 return Ok(self.spare_states.remove(i).unwrap());
             }
         }
