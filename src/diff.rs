@@ -50,7 +50,7 @@ struct EpochState<T> {
 #[derive(Error, Debug)]
 pub enum WriterTryPublishError {
     #[error(
-        "Failed to process an operation when synchronizing shared state from authorivative state. Check if operations are processed deterministically or if states are truly unique i.e contain owned datatypes."
+        "Failed to process an operation when synchronizing shared state from authoritative state. Check if operations are processed deterministically or if states are truly unique i.e contain owned datatypes."
     )]
     FailedSync,
     #[error("All available states are held by readers. No spare state is found.")]
@@ -82,7 +82,7 @@ impl<T, Op> Writer<T, Op> {
             .iter()
             .map(|state| state.epoch.wrapping_sub(self.operation_base_epoch))
             .min()
-            .expect("Atleast one spare state must be present");
+            .expect("At least one spare state must be present");
 
         self.operations.drain(..min_offset);
         self.operation_base_epoch = self.operation_base_epoch.wrapping_add(min_offset);
@@ -134,8 +134,8 @@ where
 
         let state = self.try_sync_state()?;
 
-        let previous_buffer = self.shared_state.swap(state);
-        self.spare_states.push_back(previous_buffer);
+        let previous_state = self.shared_state.swap(state);
+        self.spare_states.push_back(previous_state);
         self.clean_operations();
         Ok(())
     }
