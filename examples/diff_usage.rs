@@ -43,6 +43,6 @@ fn main() {
     assert_eq!(reader.read_guard().owned, "Hello");
 
     // Publish
-    assert!(writer.try_publish());
+    assert!(writer.try_publish().is_ok());
     assert_eq!(reader.read_guard().owned, "World");
 }
