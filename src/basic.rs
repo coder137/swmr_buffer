@@ -12,41 +12,41 @@ pub trait SharedState {
     fn deep_clone(&self) -> Self;
 }
 
-pub fn create<T>(num_buffers: usize) -> (Writer<T>, Reader<T>)
+pub fn create<T>(num_spare_states: usize) -> (Writer<T>, Reader<T>)
 where
     T: SharedState + Default,
 {
-    create_with_initial(T::default(), num_buffers)
+    create_with_initial(T::default(), num_spare_states)
 }
 
-pub fn create_with_initial<T>(initial: T, num_buffers: usize) -> (Writer<T>, Reader<T>)
+pub fn create_with_initial<T>(initial: T, num_spare_states: usize) -> (Writer<T>, Reader<T>)
 where
     T: SharedState,
 {
-    let writer = Writer::new(initial, num_buffers);
+    let writer = Writer::new(initial, num_spare_states);
     let reader = writer.subscribe();
     (writer, reader)
 }
 
 pub struct Writer<T> {
-    authoritative: T,
-    shared: Arc<arc_swap::ArcSwap<T>>,
-    buffers: VecDeque<Arc<T>>,
+    authoritative_state: T,
+    shared_state: Arc<arc_swap::ArcSwap<T>>,
+    spare_states: VecDeque<Arc<T>>,
 }
 
 impl<T> Writer<T> {
     pub fn subscribe(&self) -> Reader<T> {
         Reader {
-            shared: self.shared.clone(),
+            shared_state: self.shared_state.clone(),
         }
     }
 
     pub fn read(&self) -> &T {
-        &self.authoritative
+        &self.authoritative_state
     }
 
     pub fn write(&mut self) -> &mut T {
-        &mut self.authoritative
+        &mut self.authoritative_state
     }
 }
 
@@ -54,38 +54,38 @@ impl<T> Writer<T>
 where
     T: SharedState,
 {
-    fn new(authoritative: T, num_buffers: usize) -> Self {
-        let buffers = (0..num_buffers.max(1))
-            .map(|_i| Arc::new(authoritative.deep_clone()))
+    fn new(authoritative_state: T, num_spare_states: usize) -> Self {
+        let spare_states = (0..num_spare_states.max(1))
+            .map(|_i| Arc::new(authoritative_state.deep_clone()))
             .collect::<VecDeque<_>>();
-        let shared = Arc::new(authoritative.deep_clone());
-        let shared = Arc::new(ArcSwap::new(shared));
+        let shared_state = Arc::new(authoritative_state.deep_clone());
+        let shared_state = Arc::new(ArcSwap::new(shared_state));
         Self {
-            authoritative,
-            shared,
-            buffers,
+            authoritative_state,
+            shared_state,
+            spare_states,
         }
     }
 
     #[must_use]
     pub fn try_publish(&mut self) -> bool {
-        let buffer = match self.try_sync_buffer() {
-            Some(buffer) => buffer,
+        let state = match self.try_sync_state() {
+            Some(state) => state,
             None => {
                 return false;
             }
         };
 
-        let previous_buffer = self.shared.swap(buffer);
-        self.buffers.push_back(previous_buffer);
+        let previous_state = self.shared_state.swap(state);
+        self.spare_states.push_back(previous_state);
         true
     }
 
-    fn try_sync_buffer(&mut self) -> Option<Arc<T>> {
-        for i in 0..self.buffers.len() {
-            if let Some(buf) = Arc::get_mut(&mut self.buffers[i]) {
-                buf.sync_from(&self.authoritative);
-                return self.buffers.remove(i);
+    fn try_sync_state(&mut self) -> Option<Arc<T>> {
+        for i in 0..self.spare_states.len() {
+            if let Some(buf) = Arc::get_mut(&mut self.spare_states[i]) {
+                buf.sync_from(&self.authoritative_state);
+                return self.spare_states.remove(i);
             }
         }
         None
@@ -105,12 +105,12 @@ impl<T> Deref for ReadGuard<T> {
 
 #[derive(Clone)]
 pub struct Reader<T> {
-    shared: Arc<arc_swap::ArcSwap<T>>,
+    shared_state: Arc<arc_swap::ArcSwap<T>>,
 }
 
 impl<T> Reader<T> {
     pub fn read_guard(&self) -> ReadGuard<T> {
-        ReadGuard(self.shared.load())
+        ReadGuard(self.shared_state.load())
     }
 }
 
