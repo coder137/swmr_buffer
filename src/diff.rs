@@ -153,9 +153,9 @@ where
                     if !processed {
                         return Err(WriterTryPublishError::FailedSync);
                     } else {
+                        current_epoch = current_epoch.wrapping_add(1);
                         spare_state.epoch = current_epoch;
                     }
-                    current_epoch = current_epoch.wrapping_add(1);
                 }
                 return Ok(self.spare_states.remove(i).unwrap());
             }
